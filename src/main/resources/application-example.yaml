@@ -1,0 +1,12 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:testdb      # 지금 쓰는 값 그대로
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: create
+
+jwt:
+  secret:
+    key: 여기에_Base64_시크릿_키를_넣어주세요
