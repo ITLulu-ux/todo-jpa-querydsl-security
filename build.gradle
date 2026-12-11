@@ -33,6 +33,17 @@ dependencies {
     annotationProcessor 'org.projectlombok:lombok'
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    // 1. QueryDSL의 JPA 구현체 (Jakarta EE 기반)
+    implementation 'com.querydsl:querydsl-jpa:5.0.0:jakarta'
+
+    // 2. QueryDSL Q 클래스를 생성하는 Annotation Processor
+    annotationProcessor "com.querydsl:querydsl-apt:5.0.0:jakarta"
+
+    // 3. Jakarta Persistence 기반 설정 (NoClassDefFoundError 방지)
+    annotationProcessor "jakarta.annotation:jakarta.annotation-api"
+    annotationProcessor "jakarta.persistence:jakarta.persistence-api"
+
+
 
     // bcrypt
     implementation 'at.favre.lib:bcrypt:0.10.2'
