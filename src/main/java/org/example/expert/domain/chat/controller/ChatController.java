@@ -2,9 +2,9 @@ package org.example.expert.domain.chat.controller;
 
 import lombok.RequiredArgsConstructor;
 import org.example.expert.domain.chat.dto.ChatMessage;
+import org.example.expert.domain.chat.service.ChatMessagePublisher;
 import org.springframework.messaging.handler.annotation.MessageMapping;
 import org.springframework.messaging.handler.annotation.Payload;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Controller;
 
 import java.time.LocalDateTime;
@@ -12,7 +12,7 @@ import java.time.LocalDateTime;
 @Controller
 @RequiredArgsConstructor
 public class ChatController {
-    private final SimpMessagingTemplate messagingTemplate;
+    private final ChatMessagePublisher messagePublisher;
 
     @MessageMapping("/chat.send")
     public void send(@Payload ChatMessage incoming) {
@@ -21,6 +21,6 @@ public class ChatController {
                 ? "익명" : incoming.getNickname().trim();
         String content = incoming.getContent().trim();
         if (content.length() > 1000) content = content.substring(0, 1000);
-        messagingTemplate.convertAndSend("/topic/chat", new ChatMessage(nickname, content, LocalDateTime.now().toString()));
+        messagePublisher.publish(new ChatMessage(nickname, content, LocalDateTime.now().toString()));
     }
 }

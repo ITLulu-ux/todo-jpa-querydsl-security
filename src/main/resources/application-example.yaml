@@ -6,7 +6,15 @@ spring:
   jpa:
     hibernate:
       ddl-auto: create
+  data:
+    redis:
+      host: localhost
+      port: 6379
 
 jwt:
   secret:
     key: 여기에_Base64_시크릿_키를_넣어주세요
+
+chat:
+  redis:
+    enabled: true
