@@ -3,7 +3,7 @@
 2. `jwt.secret.key`에 Base64 인코딩된 32바이트 이상 키 입력
    (PowerShell 생성 예시)
    $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
-3. `application-example.yaml`에서는 채팅 Redis 모드가 켜져 있으므로 먼저 `docker compose up -d redis`로 Redis를 실행한 뒤 앱을 실행
+3. `application-example.yaml`에서는 채팅 중계와 검색 캐시가 Redis를 사용하므로 먼저 `docker compose up -d redis`로 Redis를 실행한 뒤 앱을 실행
 
 ## 도전 기능
 
@@ -39,12 +39,37 @@ STOMP WebSocket 연결 주소는 `/ws/chat`입니다. `/topic/chat`을 구독하
 ./gradlew test --tests '*UserBulkInsertTest' -DgenerateMillionUsers=true
 ```
 
-배치 크기는 5,000이며 JDBC `batchUpdate`를 사용합니다. 임의 UUID 접두사와 순번을 닉네임에 결합해 중복을 방지합니다. 삽입 완료 후 같은 닉네임의 페이징 검색을 인덱스 제거/적용 상태로 각각 3회 예열, 7회 측정해 중앙값(마이크로초)을 출력합니다. `EXPLAIN` 결과도 함께 남기고 테스트는 인덱스가 없을 때 table scan, 적용 뒤 `idx_users_nickname`을 타는지 확인합니다. 추가로 Caffeine 캐시 hit 시간을 측정합니다. 캐시는 닉네임·페이지·크기 조합으로 키를 만들고 30초 후 만료됩니다. Gradle 콘솔에 결과가 보이지 않으면 `build/test-results/test/TEST-org.example.expert.domain.user.UserBulkInsertTest.xml`에서 `Bulk search benchmark`를 찾으세요.
+배치 크기는 5,000이며 JDBC `batchUpdate`를 사용합니다. 임의 UUID 접두사와 순번을 닉네임에 결합해 중복을 방지합니다. 삽입 완료 후 같은 닉네임의 페이징 검색을 인덱스 제거/적용 상태로 각각 3회 예열, 7회 측정해 중앙값(마이크로초)을 출력합니다. `EXPLAIN` 결과도 함께 남기고 테스트는 인덱스가 없을 때 table scan, 적용 뒤 `idx_users_nickname`을 타는지 확인합니다. 마지막으로 캐시 hit 시간을 측정하며, `-DcacheType=local`(기본, Caffeine) 또는 `-DcacheType=redis`로 캐시 저장소를 고릅니다. Redis 측정은 먼저 `docker compose up -d redis`가 필요합니다. Gradle 콘솔에 결과가 보이지 않으면 `build/test-results/test/TEST-org.example.expert.domain.user.UserBulkInsertTest.xml`에서 `Bulk search benchmark`를 찾으세요.
+
+```shell
+./gradlew test --tests '*UserBulkInsertTest' -DgenerateMillionUsers=true -DcacheType=redis
+```
 
 | 단계 | 방식 | 중앙값 조회 시간 (μs) | 실행 계획 확인 |
 |---|---|---:|---|
-| 기준 | 인덱스 없음, DTO 페이징 검색 | 1,575 | `PUBLIC.USERS.tableScan` |
-| 개선 1 | 닉네임 인덱스, 같은 DTO 페이징 검색 | 1,226 | `PUBLIC.IDX_USERS_NICKNAME` 사용 |
-| 개선 2 | Caffeine 캐시 hit | 241 | DB 쿼리 생략 |
+| 기준 | 인덱스 없음, DTO 페이징 검색 | 1,673,468 | `PUBLIC.USERS.tableScan` |
+| 개선 1 | 닉네임 인덱스, 같은 DTO 페이징 검색 | 1,549 | `PUBLIC.IDX_USERS_NICKNAME` 사용 |
+| 개선 2 | 로컬 캐시(Caffeine) hit | 84 | DB 쿼리 생략, 서버별 메모리 |
+| 개선 3 | Redis 캐시 hit | 3,756 | DB 쿼리 생략, 서버 공유 저장소 |
 
-2026-12-16 H2 파일 DB에서 백만 행을 넣고, 각 DB 검색을 3회 예열한 다음 7회 측정한 중앙값입니다. 이번에는 `EXPLAIN`으로 인덱스 전 `tableScan`, 인덱스 후 콘텐츠 조회와 count 조회 모두 `IDX_USERS_NICKNAME` 사용을 확인했습니다. 이 실행에서는 인덱스 검색이 table scan보다 약 22% 빨랐고 캐시 hit은 인덱스 검색보다 약 5.1배 빨랐습니다. 앞선 실행에서는 인덱스가 더 느렸으므로 JVM·파일 캐시·측정 변동을 고려해, 이 한 번의 결과를 다른 DB나 운영 환경에 일반화하지 않습니다.
+2026-12-16 H2 파일 DB에 백만 행을 넣고 측정했습니다. 기준~개선 2는 `-DcacheType=local` 실행, 개선 3은 `-DcacheType=redis` 실행의 값입니다. Redis 실행에서도 인덱스 없음 1,767,450μs, 인덱스 1,543μs로 DB 구간은 같은 수준이었습니다.
+
+**측정 방법 수정:** 이전 측정에서는 인덱스가 있든 없든 약 1ms로 비슷했고, 인덱스가 더 느리게 나온 적도 있었습니다. 원인은 H2의 쿼리 결과 캐시였습니다. 같은 SQL과 같은 파라미터를 반복하면 H2가 테이블을 다시 읽지 않고 이전 결과를 돌려주기 때문에, 인덱스 없는 측정도 실제로는 table scan 시간이 아니었습니다. 벤치마크 DB URL에 `QUERY_CACHE_SIZE=0`을 넣어 이 캐시를 끄자 table scan은 약 1.67초, 인덱스 검색은 약 1.5ms로 약 1,000배 차이가 났습니다.
+
+**해석**
+- 인덱스는 백만 행 전체를 읽던 검색을 인덱스 탐색으로 바꿔 가장 큰 개선을 만듭니다.
+- 로컬 캐시는 같은 JVM 메모리에서 꺼내므로 인덱스 검색보다 약 18배 빠릅니다.
+- Redis 캐시는 이 환경에서 인덱스 검색보다 약 2.4배 느렸습니다. H2는 앱과 같은 프로세스 안에서 돌아 네트워크 왕복이 없지만, Redis 조회는 Docker로 띄운 Redis까지 네트워크 왕복과 직렬화/역직렬화를 거치기 때문입니다. 같은 환경에서 Redis `PING` 왕복만 약 0.6~2.4ms였습니다. 별도 서버의 MySQL처럼 DB도 네트워크 너머에 있고 쿼리가 무거운 운영 환경이라면 결과가 달라질 수 있습니다.
+- 그래서 Redis 캐시를 쓰는 이유는 속도보다 **여러 서버가 같은 캐시를 본다는 일관성**입니다. 로컬 캐시는 서버마다 내용이 달라지고, 한 서버에서 캐시를 비워도 다른 서버에는 반영되지 않습니다. Redis 캐시는 한 번 비우면 모든 서버에 바로 반영됩니다.
+
+### 닉네임 검색 캐시
+
+캐시 저장소는 `app.cache.type`으로 고릅니다. `local`은 서버마다 따로 갖는 Caffeine 캐시이고, `redis`는 모든 서버가 공유하는 Redis 캐시입니다. `application-example.yaml`은 여러 서버 환경을 기준으로 `redis`를 사용하고, 테스트 설정은 Redis 없이 도는 `local`을 사용합니다. 캐시 키는 `닉네임:페이지:크기`이고 두 저장소 모두 30초 뒤 만료됩니다.
+
+**무효화 기준: `@CacheEvict` + 만료 시간(30초) 함께 사용**
+
+- 현재 닉네임 검색 결과가 바뀌는 경로는 회원가입뿐입니다. 닉네임 변경 API는 없습니다. 그래서 `AuthService.signup`에 `@CacheEvict(allEntries = true)`를 붙여, 가입이 일어나면 검색 캐시를 비웁니다. 만료 시간에만 맡기면 가입 직후 최대 30초 동안 새 유저가 검색되지 않습니다.
+- 캐시 키에 페이지와 크기가 들어 있어 특정 닉네임의 키만 골라 지우기 어렵습니다. 그래서 캐시 전체를 비웁니다. 가입은 검색보다 훨씬 드물어서 전체 삭제로 인한 캐시 미스 증가는 작다고 판단했습니다. Redis에서는 전체 삭제가 Redis를 멈추게 하는 `KEYS` 대신 `SCAN`으로 나눠 지우도록 설정했습니다.
+- 캐시 매니저를 `TransactionAwareCacheManagerProxy`로 감싸, 캐시 삭제가 가입 트랜잭션 **커밋 이후**에 실행되게 했습니다. 커밋 전에 지우면, 그 사이에 들어온 검색이 아직 커밋되지 않은 예전 결과를 다시 캐시에 넣을 수 있기 때문입니다.
+- 30초 만료는 안전장치로 남겼습니다. 백만 건 JDBC 삽입처럼 서비스 메서드를 거치지 않는 변경, 그리고 `local` 모드에서 다른 서버의 캐시는 `@CacheEvict`로 지워지지 않기 때문입니다. `redis` 모드에서는 삭제가 모든 서버에 공유되므로 만료 시간은 마지막 안전장치 역할만 합니다.
+- `UserNicknameCacheEvictTest`로 확인합니다. 캐시를 거치지 않고 저장한 유저는 캐시 때문에 검색되지 않고, 회원가입 직후에는 캐시가 비워져 새 결과가 보이는지 검사합니다. `-DcacheType=redis`로 실행하면 Redis 캐시에서 같은 동작을 확인합니다.
