@@ -7,6 +7,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.data.domain.PageRequest;
 import org.example.expert.domain.user.repository.UserRepository;
+import org.example.expert.domain.user.service.UserService;
+import org.springframework.cache.CacheManager;
 
 import java.util.UUID;
 
@@ -19,6 +21,8 @@ import java.util.UUID;
 class UserBulkInsertTest {
     @Autowired JdbcTemplate jdbcTemplate;
     @Autowired UserRepository userRepository;
+    @Autowired UserService userService;
+    @Autowired CacheManager cacheManager;
 
     @Test
     void insertOneMillionUsersWithJdbcBatch() {
@@ -43,27 +47,66 @@ class UserBulkInsertTest {
 
         String targetNickname = "load_" + randomPrefix + "_999999";
         jdbcTemplate.execute("DROP INDEX IF EXISTS idx_users_nickname");
-        long withoutIndex = medianSearchMicros(targetNickname);
+        String noIndexContentPlan = explain("SELECT id, nickname FROM users WHERE nickname = ?", targetNickname);
+        String noIndexCountPlan = explain("SELECT COUNT(*) FROM users WHERE nickname = ?", targetNickname);
+        long withoutIndex = medianRepositorySearchMicros(targetNickname);
         jdbcTemplate.execute("CREATE INDEX idx_users_nickname ON users (nickname)");
-        long withIndex = medianSearchMicros(targetNickname);
+        String indexContentPlan = explain("SELECT id, nickname FROM users WHERE nickname = ?", targetNickname);
+        String indexCountPlan = explain("SELECT COUNT(*) FROM users WHERE nickname = ?", targetNickname);
+        assertPlanUsesIndex(noIndexContentPlan, false);
+        assertPlanUsesIndex(noIndexCountPlan, false);
+        assertPlanUsesIndex(indexContentPlan, true);
+        assertPlanUsesIndex(indexCountPlan, true);
+        long withIndex = medianRepositorySearchMicros(targetNickname);
 
-        System.out.printf("Bulk search benchmark: users=%d, nickname=%s, noIndexMedianUs=%d, indexMedianUs=%d%n",
-                total, targetNickname, withoutIndex, withIndex);
+        cacheManager.getCache("userNicknameSearch").clear();
+        userService.searchByNickname(targetNickname, 1, 20); // cache population
+        long withCache = medianCachedSearchMicros(targetNickname);
+
+        System.out.printf("Bulk search benchmark: users=%d, nickname=%s, noIndexMedianUs=%d, indexMedianUs=%d, " +
+                        "cacheHitMedianUs=%d, noIndexContentPlan=[%s], noIndexCountPlan=[%s], " +
+                        "indexContentPlan=[%s], indexCountPlan=[%s]%n",
+                total, targetNickname, withoutIndex, withIndex, withCache,
+                noIndexContentPlan, noIndexCountPlan, indexContentPlan, indexCountPlan);
     }
 
-    private long medianSearchMicros(String nickname) {
+    private long medianRepositorySearchMicros(String nickname) {
         for (int i = 0; i < 3; i++) search(nickname); // warm-up
+        return measureSearchMicros(() -> search(nickname));
+    }
+
+    private long medianCachedSearchMicros(String nickname) {
+        for (int i = 0; i < 3; i++) cachedSearch(nickname); // warm-up and cache hit
+        return measureSearchMicros(() -> cachedSearch(nickname));
+    }
+
+    private long measureSearchMicros(Runnable search) {
         long[] times = new long[7];
         for (int i = 0; i < times.length; i++) {
             long startedAt = System.nanoTime();
-            search(nickname);
+            search.run();
             times[i] = (System.nanoTime() - startedAt) / 1_000;
         }
         java.util.Arrays.sort(times);
         return times[times.length / 2];
     }
 
+    private String explain(String sql, String nickname) {
+        return jdbcTemplate.queryForObject("EXPLAIN " + sql, String.class, nickname);
+    }
+
+    private void assertPlanUsesIndex(String plan, boolean expected) {
+        boolean usesIndex = plan.toUpperCase(java.util.Locale.ROOT).contains("IDX_USERS_NICKNAME");
+        if (usesIndex != expected) {
+            throw new AssertionError("Expected nickname index usage=" + expected + ", actual plan: " + plan);
+        }
+    }
+
     private void search(String nickname) {
         userRepository.searchByNickname(nickname, PageRequest.of(0, 20));
+    }
+
+    private void cachedSearch(String nickname) {
+        userService.searchByNickname(nickname, 1, 20);
     }
 }
