@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.cache.annotation.Cacheable;
 
 @Service
 @RequiredArgsConstructor
@@ -26,6 +27,7 @@ public class UserService {
         return new UserResponse(user.getId(), user.getEmail());
     }
 
+    @Cacheable(cacheNames = "userNicknameSearch", key = "#nickname + ':' + #page + ':' + #size")
     public Page<UserNicknameResponse> searchByNickname(String nickname, int page, int size) {
         return userRepository.searchByNickname(nickname, PageRequest.of(Math.max(0, page - 1), size));
     }
