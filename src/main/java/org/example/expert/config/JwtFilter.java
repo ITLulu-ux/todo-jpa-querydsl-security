@@ -2,8 +2,7 @@ package org.example.expert.config;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
-import io.jsonwebtoken.MalformedJwtException;
-import io.jsonwebtoken.UnsupportedJwtException;
+import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -11,6 +10,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.example.expert.domain.common.dto.AuthUser;
+import org.example.expert.domain.common.exception.ServerException;
 import org.example.expert.domain.user.enums.UserRole;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -39,14 +39,10 @@ public class JwtFilter extends OncePerRequestFilter {
             return;
         }
 
-        String jwt = jwtUtil.substringToken(bearerJwt);
-
         try {
+            // 접두사 검사도 try 안에서 처리해 "Bearer " 가 없는 헤더도 401 로 응답한다.
+            String jwt = jwtUtil.substringToken(bearerJwt);
             Claims claims = jwtUtil.extractClaims(jwt);
-            if (claims == null) {
-                response.sendError(HttpServletResponse.SC_BAD_REQUEST, "잘못된 JWT 토큰입니다.");
-                return;
-            }
 
             Long userId = Long.parseLong(claims.getSubject());
             String email = claims.get("email", String.class);
@@ -64,17 +60,19 @@ public class JwtFilter extends OncePerRequestFilter {
 
             SecurityContextHolder.getContext().setAuthentication(authentication);
 
-        } catch (SecurityException | MalformedJwtException e) {
-            log.error("Invalid JWT signature, 유효하지 않는 JWT 서명 입니다.", e);
-            response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "유효하지 않는 JWT 서명입니다.");
-            return;
         } catch (ExpiredJwtException e) {
-            log.error("Expired JWT token, 만료된 JWT token 입니다.", e);
+            log.warn("Expired JWT token, 만료된 JWT token 입니다.");
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "만료된 JWT 토큰입니다.");
             return;
-        } catch (UnsupportedJwtException e) {
-            log.error("Unsupported JWT token, 지원되지 않는 JWT 토큰 입니다.", e);
-            response.sendError(HttpServletResponse.SC_BAD_REQUEST, "지원되지 않는 JWT 토큰입니다.");
+        } catch (JwtException e) {
+            // 서명 오류(SignatureException), 형식 오류, 지원하지 않는 토큰 등 jjwt 검증 실패는 모두 JwtException 계열이다.
+            log.warn("Invalid JWT token, 유효하지 않은 JWT 토큰입니다: {}", e.getMessage());
+            response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "유효하지 않은 JWT 토큰입니다.");
+            return;
+        } catch (ServerException | IllegalArgumentException e) {
+            // "Bearer " 접두사 누락, 빈 토큰, subject/role 클레임 형식 오류
+            log.warn("Malformed authorization header or claims: {}", e.getMessage());
+            response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "유효하지 않은 JWT 토큰입니다.");
             return;
         }
 
