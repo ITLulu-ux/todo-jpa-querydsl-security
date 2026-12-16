@@ -23,6 +23,40 @@
 
 STOMP WebSocket 연결 주소는 `/ws/chat`입니다. `/topic/chat`을 구독하고 `/app/chat.send`로 `{ "nickname": "익명", "content": "안녕하세요" }`를 보내면 구독자에게 메시지와 서버 생성 시각이 브로드캐스트됩니다. 닉네임을 생략하면 `익명`으로 표시되고 메시지는 최대 1,000자로 제한됩니다.
 
+**핵심 코드: STOMP 엔드포인트와 브로커 등록** (`config/WebSocketConfig.java`)
+
+```java
+@Configuration
+@EnableWebSocketMessageBroker
+public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
+    @Override
+    public void configureMessageBroker(MessageBrokerRegistry registry) {
+        registry.enableSimpleBroker("/topic");                 // 구독 주소: /topic/**
+        registry.setApplicationDestinationPrefixes("/app");    // 발행 주소: /app/** → @MessageMapping
+    }
+
+    @Override
+    public void registerStompEndpoints(StompEndpointRegistry registry) {
+        registry.addEndpoint("/ws/chat").setAllowedOriginPatterns("*");  // WebSocket 연결 주소
+    }
+}
+```
+
+**핵심 코드: 발행 메시지 처리** (`domain/chat/controller/ChatController.java`)
+
+```java
+@MessageMapping("/chat.send")   // 클라이언트가 /app/chat.send 로 보낸 메시지
+public void send(@Payload ChatMessage incoming) {
+    if (incoming == null || incoming.getContent() == null || incoming.getContent().isBlank()) return;
+    String nickname = incoming.getNickname() == null || incoming.getNickname().isBlank()
+            ? "익명" : incoming.getNickname().trim();
+    String content = incoming.getContent().trim();
+    if (content.length() > 1000) content = content.substring(0, 1000);
+    // Redis 모드면 Redis 채널로, 로컬 모드면 바로 /topic/chat 으로 발행
+    messagePublisher.publish(new ChatMessage(nickname, content, LocalDateTime.now().toString()));
+}
+```
+
 여러 애플리케이션 인스턴스 사이의 메시지 중계에는 Redis Pub/Sub을 사용합니다. 메시지를 받은 인스턴스가 `chat:messages` 채널에 JSON을 발행하고, 각 인스턴스의 Redis listener가 이를 받아 해당 인스턴스의 STOMP `/topic/chat` 브로커로 전달합니다. Redis를 띄우려면 `docker compose up -d redis`를 실행하세요. `application-example.yaml`은 Redis 모드를 켭니다. 테스트 설정은 Redis 없이 동작하는 로컬 브로커 모드입니다.
 
 다중 인스턴스 동작은 Redis를 띄운 뒤 같은 설정을 사용하는 앱을 포트만 바꿔 두 개 실행해 확인할 수 있습니다. 예를 들어 `--server.port=8081`과 `--server.port=8082`로 띄우고 각각의 `/ws/chat`에 연결합니다. 한쪽에서 보낸 메시지가 두 인스턴스의 `/topic/chat` 구독자에게 도착하면 서버 간 중계가 된 것입니다.
