@@ -59,6 +59,83 @@ public void send(@Payload ChatMessage incoming) {
 
 여러 애플리케이션 인스턴스 사이의 메시지 중계에는 Redis Pub/Sub을 사용합니다. 메시지를 받은 인스턴스가 `chat:messages` 채널에 JSON을 발행하고, 각 인스턴스의 Redis listener가 이를 받아 해당 인스턴스의 STOMP `/topic/chat` 브로커로 전달합니다. Redis를 띄우려면 `docker compose up -d redis`를 실행하세요. `application-example.yaml`은 Redis 모드를 켭니다. 테스트 설정은 Redis 없이 동작하는 로컬 브로커 모드입니다.
 
+```
+[클라이언트] --/app/chat.send--> [서버 A ChatController]
+                                   │ RedisChatMessagePublisher
+                                   ▼
+                     Redis 채널 "chat:messages"
+                     ┌─────────────┴─────────────┐
+                     ▼                           ▼
+        [서버 A RedisChatMessageListener]  [서버 B RedisChatMessageListener]
+                     │ /topic/chat               │ /topic/chat
+                     ▼                           ▼
+            서버 A의 구독자들              서버 B의 구독자들
+```
+
+**핵심 코드: Redis 채널로 발행** (`domain/chat/service/RedisChatMessagePublisher.java`)
+
+```java
+@Component
+@ConditionalOnProperty(name = "chat.redis.enabled", havingValue = "true")
+public class RedisChatMessagePublisher implements ChatMessagePublisher {
+    private final StringRedisTemplate redisTemplate;
+    private final ObjectMapper objectMapper;
+
+    @Override
+    public void publish(ChatMessage message) {
+        try {
+            // STOMP 로 바로 보내지 않고 모든 서버가 구독 중인 Redis 채널에 JSON 으로 발행
+            redisTemplate.convertAndSend(ChatRedisConfig.CHAT_CHANNEL, objectMapper.writeValueAsString(message));
+        } catch (JsonProcessingException exception) {
+            throw new IllegalArgumentException("Chat message could not be encoded", exception);
+        }
+    }
+}
+```
+
+**핵심 코드: Redis에서 받아 STOMP 브로커로 전달** (`domain/chat/service/RedisChatMessageListener.java`)
+
+```java
+public class RedisChatMessageListener implements MessageListener {
+    private final ObjectMapper objectMapper;
+    private final SimpMessagingTemplate messagingTemplate;
+
+    @Override
+    public void onMessage(Message message, byte[] pattern) {
+        try {
+            ChatMessage chatMessage = objectMapper.readValue(message.getBody(), ChatMessage.class);
+            // 각 서버가 자기 STOMP 브로커의 /topic/chat 구독자에게 전달
+            messagingTemplate.convertAndSend("/topic/chat", chatMessage);
+        } catch (IOException exception) {
+            throw new IllegalArgumentException("Redis chat message could not be decoded", exception);
+        }
+    }
+}
+```
+
+**핵심 코드: 채널 구독 등록** (`config/ChatRedisConfig.java`)
+
+```java
+@Configuration
+@ConditionalOnProperty(name = "chat.redis.enabled", havingValue = "true")
+public class ChatRedisConfig {
+    public static final String CHAT_CHANNEL = "chat:messages";
+
+    @Bean
+    public RedisMessageListenerContainer chatRedisListenerContainer(
+            RedisConnectionFactory connectionFactory,
+            RedisChatMessageListener chatMessageListener,
+            ChannelTopic chatTopic) {
+        RedisMessageListenerContainer container = new RedisMessageListenerContainer();
+        container.setConnectionFactory(connectionFactory);
+        container.addMessageListener(chatMessageListener, chatTopic);  // chat:messages 채널 구독
+        return container;
+    }
+}
+```
+
+`chat.redis.enabled=false`(테스트 설정)이면 위 Redis 빈 대신 `LocalChatMessagePublisher`가 등록되어 `SimpMessagingTemplate`으로 바로 `/topic/chat`에 보냅니다.
+
 다중 인스턴스 동작은 Redis를 띄운 뒤 같은 설정을 사용하는 앱을 포트만 바꿔 두 개 실행해 확인할 수 있습니다. 예를 들어 `--server.port=8081`과 `--server.port=8082`로 띄우고 각각의 `/ws/chat`에 연결합니다. 한쪽에서 보낸 메시지가 두 인스턴스의 `/topic/chat` 구독자에게 도착하면 서버 간 중계가 된 것입니다.
 
 2026-12-16에 Redis(`docker compose up -d redis`)를 띄우고 앱을 8081·8082 두 포트로 실행해 확인했습니다. 두 인스턴스의 `/ws/chat`에 각각 STOMP로 접속해 `/topic/chat`을 구독한 뒤, 8081에서 `/app/chat.send`로 메시지 1건을 보냈습니다. 8081 구독자와 8082 구독자가 같은 메시지(같은 `sentAt`)를 각각 정확히 1번씩 받았고 중복 수신은 없었습니다.
