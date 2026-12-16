@@ -62,4 +62,5 @@ dependencies {
 tasks.named('test') {
     useJUnitPlatform()
     systemProperty 'generateMillionUsers', System.getProperty('generateMillionUsers', 'false')
+    systemProperty 'cacheType', System.getProperty('cacheType', 'local')
 }

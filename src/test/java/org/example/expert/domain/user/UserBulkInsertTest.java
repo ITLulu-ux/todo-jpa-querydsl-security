@@ -15,8 +15,9 @@ import java.util.UUID;
 /** 개인 DB에 백만 건을 넣는 수동 실습: -DgenerateMillionUsers=true 로만 실행됩니다. */
 @EnabledIfSystemProperty(named = "generateMillionUsers", matches = "true")
 @SpringBootTest(properties = {
-        "spring.datasource.url=jdbc:h2:file:./build/bulk-test-${random.uuid};CACHE_SIZE=32768;DB_CLOSE_ON_EXIT=FALSE",
-        "spring.jpa.hibernate.ddl-auto=create-drop"
+        "spring.datasource.url=jdbc:h2:file:./build/bulk-test-${random.uuid};CACHE_SIZE=32768;QUERY_CACHE_SIZE=0;DB_CLOSE_ON_EXIT=FALSE",
+        "spring.jpa.hibernate.ddl-auto=create-drop",
+        "app.cache.type=${cacheType:local}"
 })
 class UserBulkInsertTest {
     @Autowired JdbcTemplate jdbcTemplate;
@@ -59,14 +60,14 @@ class UserBulkInsertTest {
         assertPlanUsesIndex(indexCountPlan, true);
         long withIndex = medianRepositorySearchMicros(targetNickname);
 
-        cacheManager.getCache("userNicknameSearch").clear();
+        cacheManager.getCache(org.example.expert.config.CacheConfig.USER_NICKNAME_SEARCH).clear();
         userService.searchByNickname(targetNickname, 1, 20); // cache population
         long withCache = medianCachedSearchMicros(targetNickname);
 
-        System.out.printf("Bulk search benchmark: users=%d, nickname=%s, noIndexMedianUs=%d, indexMedianUs=%d, " +
+        System.out.printf("Bulk search benchmark: cacheType=%s, users=%d, nickname=%s, noIndexMedianUs=%d, indexMedianUs=%d, " +
                         "cacheHitMedianUs=%d, noIndexContentPlan=[%s], noIndexCountPlan=[%s], " +
                         "indexContentPlan=[%s], indexCountPlan=[%s]%n",
-                total, targetNickname, withoutIndex, withIndex, withCache,
+                System.getProperty("cacheType", "local"), total, targetNickname, withoutIndex, withIndex, withCache,
                 noIndexContentPlan, noIndexCountPlan, indexContentPlan, indexCountPlan);
     }
 
