@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.cache.annotation.Cacheable;
+import org.example.expert.config.CacheConfig;
 
 @Service
 @RequiredArgsConstructor
@@ -27,7 +28,7 @@ public class UserService {
         return new UserResponse(user.getId(), user.getEmail());
     }
 
-    @Cacheable(cacheNames = "userNicknameSearch", key = "#nickname + ':' + #page + ':' + #size")
+    @Cacheable(cacheNames = CacheConfig.USER_NICKNAME_SEARCH, key = "#nickname + ':' + #page + ':' + #size")
     public Page<UserNicknameResponse> searchByNickname(String nickname, int page, int size) {
         return userRepository.searchByNickname(nickname, PageRequest.of(Math.max(0, page - 1), size));
     }

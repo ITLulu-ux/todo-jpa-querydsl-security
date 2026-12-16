@@ -18,3 +18,7 @@ jwt:
 chat:
   redis:
     enabled: true
+
+app:
+  cache:
+    type: redis # local: 서버별 Caffeine, redis: 서버 공유 캐시

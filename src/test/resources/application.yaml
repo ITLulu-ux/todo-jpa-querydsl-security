@@ -14,3 +14,7 @@ jwt:
 chat:
   redis:
     enabled: false
+
+app:
+  cache:
+    type: local
