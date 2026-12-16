@@ -2,6 +2,7 @@ package org.example.expert.domain.todo.repository;
 
 import com.querydsl.jpa.impl.JPAQueryFactory;
 import com.querydsl.core.types.Projections;
+import com.querydsl.core.types.dsl.BooleanExpression;
 import com.querydsl.jpa.JPAExpressions;
 import lombok.RequiredArgsConstructor;
 import org.example.expert.domain.todo.entity.Todo;
@@ -38,34 +39,46 @@ public class TodoRepositoryImpl implements TodoRepositoryCustom {
     @Override
     public Page<TodoSearchResponse> searchSummaries(String title, LocalDateTime startDate, LocalDateTime endDate,
                                                     String managerNickname, Pageable pageable) {
-        QManager manager = QManager.manager;
+        QManager managerCount = new QManager("managerCount");
         QComment comment = QComment.comment;
-        QUser managerUser = new QUser("managerUser");
 
         var query = queryFactory.select(Projections.constructor(TodoSearchResponse.class,
                         todo.id, todo.title,
-                        JPAExpressions.select(manager.count()).from(manager).where(manager.todo.eq(todo)),
+                        JPAExpressions.select(managerCount.count()).from(managerCount).where(managerCount.todo.eq(todo)),
                         JPAExpressions.select(comment.count()).from(comment).where(comment.todo.eq(todo))))
                 .from(todo)
-                .where(title == null || title.isBlank() ? null : todo.title.containsIgnoreCase(title),
-                        startDate == null ? null : todo.createdAt.goe(startDate),
-                        endDate == null ? null : todo.createdAt.loe(endDate),
-                        managerNickname == null || managerNickname.isBlank() ? null : JPAExpressions.selectOne()
-                                .from(manager).join(manager.user, managerUser)
-                                .where(manager.todo.eq(todo), managerUser.nickname.containsIgnoreCase(managerNickname))
-                                .exists())
+                .where(titleContains(title), createdAtGoe(startDate), createdAtLoe(endDate),
+                        managedByNickname(managerNickname))
                 .orderBy(todo.createdAt.desc(), todo.id.desc())
                 .offset(pageable.getOffset()).limit(pageable.getPageSize());
 
         var content = query.fetch();
         var countQuery = queryFactory.select(todo.count()).from(todo)
-                .where(title == null || title.isBlank() ? null : todo.title.containsIgnoreCase(title),
-                        startDate == null ? null : todo.createdAt.goe(startDate),
-                        endDate == null ? null : todo.createdAt.loe(endDate),
-                        managerNickname == null || managerNickname.isBlank() ? null : JPAExpressions.selectOne()
-                                .from(manager).join(manager.user, managerUser)
-                                .where(manager.todo.eq(todo), managerUser.nickname.containsIgnoreCase(managerNickname))
-                                .exists());
+                .where(titleContains(title), createdAtGoe(startDate), createdAtLoe(endDate),
+                        managedByNickname(managerNickname));
         return PageableExecutionUtils.getPage(content, pageable, countQuery::fetchOne);
+    }
+
+    private BooleanExpression titleContains(String title) {
+        return title == null || title.isBlank() ? null : todo.title.containsIgnoreCase(title);
+    }
+
+    private BooleanExpression createdAtGoe(LocalDateTime startDate) {
+        return startDate == null ? null : todo.createdAt.goe(startDate);
+    }
+
+    private BooleanExpression createdAtLoe(LocalDateTime endDate) {
+        return endDate == null ? null : todo.createdAt.loe(endDate);
+    }
+
+    private BooleanExpression managedByNickname(String nickname) {
+        if (nickname == null || nickname.isBlank()) return null;
+        QManager manager = new QManager("managerFilter");
+        QUser managerUser = new QUser("managerUserFilter");
+        return JPAExpressions.selectOne()
+                .from(manager)
+                .join(manager.user, managerUser)
+                .where(manager.todo.eq(todo), managerUser.nickname.containsIgnoreCase(nickname))
+                .exists();
     }
 }
